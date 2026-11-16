@@ -1,4 +1,4 @@
-# 1. IMPORTS
+# %% 1. IMPORTS
 
 from pathlib import Path
 import yaml
@@ -15,7 +15,7 @@ from rasterio.transform import from_origin
 from rasterio.windows import Window
 from scipy.interpolate import griddata
 
-# 2. Functions
+# %% 2. Documentation and directory
 
 
 def save_yaml(data, output_path):
@@ -61,169 +61,216 @@ def setup_directories(params):
   return output_dir
 
 
+# %% 3. functions
 def clip_raster_to_buffered_polygon(params):
-  """
-  Buffer polygon and clip raster.
-  """
+    """
+    Buffer polygon and clip raster.
+    Additionally creates a binary mask:
+    1 = inside buffered polygon
+    0 = outside buffered polygon
+    """
 
-  input_tif = Path(
-    params["input_tif"]
-  )
+    input_tif = Path(params["input_tif"])
+    polygon_file = Path(params["polygon_file"])
 
-  polygon_file = Path(
-    params["polygon_file"]
-  )
-
-  output_file = (
-    Path(params["output_dir"])
-    / "01_clipped.tif"
-  )
-
-  polygons = gpd.read_file(
-    polygon_file
-  )
-
-  with rasterio.open(
-    input_tif
-  ) as src:
-    
-    polygons = polygons.to_crs(
-      src.crs
+    output_file = (
+        Path(params["output_dir"])
+        / "01_clipped.tif"
     )
 
-    polygons["geometry"] = (
-      polygons.buffer(
-        params["buffer_distance"]
-      )
+    mask_file = (
+        Path(params["output_dir"])
+        / "01_buffer_mask.tif"
     )
 
-    shapes = [
-      geom.__geo_interface__
-      for geom in polygons.geometry
-    ]
+    polygons = gpd.read_file(polygon_file)
 
-    clipped, transform = mask(
-      src,
-      shapes,
-      crop=True,
-      nodata=params["source_nodata"]
-    )
+    with rasterio.open(input_tif) as src:
 
-    profile = src.profile.copy()
+        polygons = polygons.to_crs(src.crs)
 
-    profile.update(
-      height=clipped.shape[1],
-      width=clipped.shape[2],
-      transform=transform,
-      nodata=params["source_nodata"]
-    )
+        polygons["geometry"] = polygons.buffer(
+            params["buffer_distance"]
+        )
 
-    with rasterio.open(
-      output_file,
-      "w",
-      **profile
-    ) as dst:
-      
-      dst.write(
-        clipped
-      )
+        shapes = [
+            geom.__geo_interface__
+            for geom in polygons.geometry
+        ]
 
-  params["clipped_raster"] = str(
-    output_file
-  )
+        # Clip raster
+        clipped, transform = mask(
+            src,
+            shapes,
+            crop=True,
+            nodata=params["source_nodata"]
+        )
 
-  return params
+        profile = src.profile.copy()
+
+        profile.update(
+            height=clipped.shape[1],
+            width=clipped.shape[2],
+            transform=transform,
+            nodata=params["source_nodata"],
+            BIGTIFF="YES",
+            compress="DEFLATE",
+            tiled=True
+        )
+
+        with rasterio.open(
+            output_file,
+            "w",
+            **profile
+        ) as dst:
+
+            dst.write(clipped)
+
+        # Create binary mask
+        inside_mask, _ = mask(
+            src,
+            shapes,
+            crop=True,
+            filled=False
+        )
+
+        inside_mask = ~inside_mask.mask[0]
+
+        mask_profile = profile.copy()
+
+        mask_profile.update(
+            count=1,
+            dtype="uint8",
+            nodata=0
+        )
+
+        with rasterio.open(
+            mask_file,
+            "w",
+            **mask_profile
+        ) as dst:
+
+            dst.write(
+                inside_mask.astype(np.uint8),
+                1
+            )
+
+    params["clipped_raster"] = str(output_file)
+    params["buffer_mask"] = str(mask_file)
+
+    return params
 
 
 def resample_to_target_gsd(params):
-  """
-  Resample raster to target GSD.
-  """
+    """
+    Resample raster and buffer mask to target GSD.
+    """
 
-  input_file = Path(
-    params["clipped_raster"]
-  )
+    input_file = Path(params["clipped_raster"])
 
-  output_file = (
-    Path(params["output_dir"])
-    / "02_resampled.tif"
-  )
-
-  target_res = params[
-    "target_resolution"
-  ]
-
-  with rasterio.open(
-    input_file
-  ) as src:
-    
-    bounds = src.bounds
-
-    width = math.ceil(
-      (bounds.right - bounds.left)
-      / target_res
+    output_file = (
+        Path(params["output_dir"])
+        / "02_resampled.tif"
     )
 
-    height = math.ceil(
-      (bounds.top - bounds.bottom)
-      / target_res
+    mask_file = Path(params["buffer_mask"])
+
+    output_mask = (
+        Path(params["output_dir"])
+        / "02_buffer_mask.tif"
     )
 
-    transform = from_origin(
-      bounds.left,
-      bounds.top,
-      target_res,
-      target_res
-    )
+    target_res = params["target_resolution"]
 
-    profile = src.profile.copy()
+    with rasterio.open(input_file) as src:
 
-    profile.update(
-      width=width,
-      height=height,
-      transform=transform
-    )
+        bounds = src.bounds
 
-    with rasterio.open(
-      output_file,
-      "w",
-      **profile
-    ) as dst:
-      
-      for band in range(
-        1,
-        src.count + 1
-      ):
-      
-        reproject(
-            source=rasterio.band(
-            src,
-            band
-            ),
-            destination=rasterio.band(
-            dst,
-            band
-            ),
-            src_transform=src.transform,
-            src_crs=src.crs,
-            dst_transform=transform,
-            dst_crs=src.crs,
-            src_nodata=params[
-            "source_nodata"
-            ],
-            dst_nodata=params[
-            "source_nodata"
-            ],
-            resampling=Resampling.cubic
+        width = math.ceil(
+            (bounds.right - bounds.left) / target_res
         )
 
-  params["resampled_raster"] = str(
-    output_file
-  )
+        height = math.ceil(
+            (bounds.top - bounds.bottom) / target_res
+        )
 
-  return params
+        transform = from_origin(
+            bounds.left,
+            bounds.top,
+            target_res,
+            target_res
+        )
 
+        profile = src.profile.copy()
 
+        profile.update(
+            width=width,
+            height=height,
+            transform=transform,
+            BIGTIFF="YES",
+            compress="DEFLATE",
+            tiled=True
+        )
+
+        # Resample RGB raster
+        with rasterio.open(
+            output_file,
+            "w",
+            **profile
+        ) as dst:
+
+            for band in range(1, src.count + 1):
+
+                reproject(
+                    source=rasterio.band(src, band),
+                    destination=rasterio.band(dst, band),
+                    src_transform=src.transform,
+                    src_crs=src.crs,
+                    dst_transform=transform,
+                    dst_crs=src.crs,
+                    src_nodata=params["source_nodata"],
+                    dst_nodata=params["source_nodata"],
+                    resampling=Resampling.cubic
+                )
+
+        # Resample binary buffer mask
+        with rasterio.open(mask_file) as mask_src:
+
+            mask_data = np.zeros(
+                (height, width),
+                dtype=np.uint8
+            )
+
+            reproject(
+                source=rasterio.band(mask_src, 1),
+                destination=mask_data,
+                src_transform=mask_src.transform,
+                src_crs=mask_src.crs,
+                dst_transform=transform,
+                dst_crs=src.crs,
+                resampling=Resampling.nearest
+            )
+
+            mask_profile = profile.copy()
+
+            mask_profile.update(
+                count=1,
+                dtype="uint8",
+                nodata=0
+            )
+
+            with rasterio.open(
+                output_mask,
+                "w",
+                **mask_profile
+            ) as dst:
+
+                dst.write(mask_data, 1)
+
+    params["resampled_raster"] = str(output_file)
+    params["buffer_mask_resampled"] = str(output_mask)
+
+    return params
 
 def convert_uint16_to_uint8(params):
     """
@@ -344,14 +391,40 @@ def create_nodata_mask(params):
 
     return params
 
-def fill_nodata_cubic(data, nodata_value):
+# #alle 3 Bänder zusammen betrachtet:
 
-    valid = data != nodata_value
+def fill_nodata_cubic_rgb(
+    data,
+    nodata_value,
+    inside_mask
+):
+    """
+    Interpolate NoData pixels in all RGB bands.
 
-    if valid.all():
-        return data
+    Only interpolate NoData pixels inside the buffered polygon.
 
-    rows, cols = np.indices(data.shape)
+    Input shape: (bands, rows, cols)
+    """
+
+    bands, height, width = data.shape
+
+    # Pixels with valid values in at least one RGB band
+    valid = (
+        ~np.all(data == nodata_value, axis=0)
+        & inside_mask
+    )
+
+    # NoData pixels inside buffered polygon
+    missing = (
+        np.all(data == nodata_value, axis=0)
+        & inside_mask
+    )
+
+    # Nothing to interpolate
+    if not np.any(missing):
+        return data.astype(np.float32)
+
+    rows, cols = np.indices((height, width))
 
     known_points = np.column_stack(
         (
@@ -360,51 +433,54 @@ def fill_nodata_cubic(data, nodata_value):
         )
     )
 
-    known_values = data[valid]
-
     missing_points = np.column_stack(
         (
-            rows[~valid],
-            cols[~valid]
+            rows[missing],
+            cols[missing]
         )
     )
-
-    result = data.astype(np.float32)
 
     if missing_points.shape[0] > 500000:
         raise ValueError(
             "Too many NoData pixels for cubic interpolation."
         )
 
-    interpolated = griddata(
-      known_points,
-      known_values,
-      missing_points,
-      method="cubic"
-    )
+    result = data.astype(np.float32)
 
-    # Replace NaN values with nearest-neighbour interpolation
-    nan_mask = np.isnan(
-        interpolated
-    )
+    # Interpolate each RGB band using the same spatial positions
+    for band in range(bands):
 
-    if np.any(nan_mask):
+        known_values = data[band][valid]
 
-        interpolated[nan_mask] = griddata(
+        interpolated = griddata(
             known_points,
             known_values,
-            missing_points[nan_mask],
-            method="nearest"
+            missing_points,
+            method="cubic"
         )
 
-    result[~valid] = interpolated
+        # Replace NaN with nearest neighbour
+        nan_mask = np.isnan(interpolated)
+
+        if np.any(nan_mask):
+
+            interpolated[nan_mask] = griddata(
+                known_points,
+                known_values,
+                missing_points[nan_mask],
+                method="nearest"
+            )
+
+        # Write interpolated values only inside buffered polygon
+        result[band][missing] = interpolated
 
     return result
+
 
 def fill_nodata_values(params):
 
     if not params["fill_nodata"]:
-        return
+        return params
 
     input_file = Path(
         params["resampled_raster"]
@@ -415,9 +491,46 @@ def fill_nodata_values(params):
         / "04_interpolated.tif"
     )
 
+    mask_file = Path(
+        params["buffer_mask_resampled"]
+    )
+
     with rasterio.open(input_file) as src:
 
+        data = src.read().astype(np.float32)
+
         profile = src.profile.copy()
+
+        profile.update(
+            dtype="uint16",
+            BIGTIFF="YES",
+            compress="DEFLATE",
+            tiled=True
+        )
+
+        # Read buffer mask
+        with rasterio.open(mask_file) as mask_src:
+
+            inside_mask = mask_src.read(1) == 1
+
+        # RGB interpolation only inside buffered polygon
+        interpolated = fill_nodata_cubic_rgb(
+            data,
+            params["source_nodata"],
+            inside_mask
+        )
+
+        # Round interpolated values
+        interpolated = np.rint(interpolated)
+
+        # Limit values to UInt16 range
+        interpolated = np.clip(
+            interpolated,
+            0,
+            65534
+        )
+
+        interpolated = interpolated.astype(np.uint16)
 
         with rasterio.open(
             output_file,
@@ -425,30 +538,9 @@ def fill_nodata_values(params):
             **profile
         ) as dst:
 
-            for band in range(
-                1,
-                src.count + 1
-            ):
+            dst.write(interpolated)
 
-                data = src.read(
-                    band
-                )
-
-                data = fill_nodata_cubic(
-                    data,
-                    params["source_nodata"]
-                )
-
-                dst.write(
-                    data.astype(
-                        src.dtypes[0]
-                    ),
-                    band
-                )
-
-    params["interpolated_raster"] = str(
-        output_file
-    )
+    params["interpolated_raster"] = str(output_file)
 
     return params
 
@@ -579,7 +671,7 @@ def create_tiles(params):
 
     return params
 
-# %% 3. PARAMETER CATALOG
+# %% 4. PARAMETER CATALOG
 
 PARAMS = {
   
@@ -625,34 +717,28 @@ PARAMS = {
 
 
 
-# %% 4. EXECUTE WORKFLOW
-
-
+# %% 5. EXECUTE WORKFLOW
 def execute_workflow(params):
 
-    clip_raster_to_buffered_polygon(
-        params
-    )
+    print("\n===== CLIPPING =====")
+    clip_raster_to_buffered_polygon(params)
 
-    resample_to_target_gsd(
-        params
-    )
+    print("\n===== RESAMPLING =====")
+    resample_to_target_gsd(params)
 
-    create_nodata_mask(
-        params
-    )
+    print("\n===== NODATA MASK =====")
+    create_nodata_mask(params)
 
-    fill_nodata_values(
-        params
-    )
+    print("\n===== INTERPOLATION =====")
+    fill_nodata_values(params)
 
-    convert_uint16_to_uint8(
-        params
-    )
+    print("\n===== UINT8 CONVERSION =====")
+    convert_uint16_to_uint8(params)
 
-    create_tiles(
-        params
-    )
+    print("\n===== TILING =====")
+    create_tiles(params)
+
+    print("\n===== WORKFLOW COMPLETED =====")
 
     return params
 
