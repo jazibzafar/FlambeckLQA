@@ -1,7 +1,10 @@
+import numpy as np
 import torch
-import tqdm
 from pyproj import CRS
+from tqdm import tqdm
+
 from LQApy.geo_utils import mask_to_polygons, pixel_to_geo
+from LQApy.inference import run_model
 
 
 def collect_preds_geo(outputs, metadata, score_threshold=0.5, mask_threshold=0.5, filter_tree_groups=True):
@@ -30,7 +33,6 @@ def collect_preds_geo(outputs, metadata, score_threshold=0.5, mask_threshold=0.5
             Dictionary for each tile containing georeferenced annotations.
     """
     assert len(metadata) == len(outputs), "len(meta) /= len(outputs)"
-    batch_size = len(outputs)
 
     pred_list = []
     for i, (current_meta, current_output) in enumerate(zip(metadata, outputs)):
@@ -98,29 +100,40 @@ def collect_preds_geo(outputs, metadata, score_threshold=0.5, mask_threshold=0.5
     return pred_list
 
 
-def predict(pred_model, pred_loader, score_threshold=0.5, mask_threshold=0.5, filter_tree_groups=True, device="cuda"):
+def predict(
+    pred_model,
+    pred_loader,
+    score_threshold=0.5,
+    mask_threshold=0.5,
+    filter_tree_groups=True,
+    device="cuda",
+    mode="plain",
+    mode_kwargs=None,
+):
     """
-    Predict the box and mask labels for the desired dataset.
-    :param pred_model: prediction model loaded
-    :param pred_loader: dataloader for prediction
-    :param score_threshold: default=0.5; confidence filter to accept/reject model prediction. based on box score.
-    :param mask_threshold: default=0.5; confidence filter for binarizing the mask.
-    :param filter_tree_groups: trigger it true to filter out tree group preds and keep only single tree preds
+    Predict boxes and masks for every tile in the loader and georeference them.
+    :param pred_model: loaded Mask R-CNN
+    :param pred_loader: dataloader from create_predict_loader
+    :param score_threshold: minimum box score kept in the output annotations
+    :param mask_threshold: threshold for binarizing masks
+    :param filter_tree_groups: drop tree-group predictions (label 1)
     :param device: "cuda" if available, else "cpu"
-    :return: preds: box and mask predictions as a list
+    :param mode: "plain" | "tta" | "iterative" (see LQApy.inference.run_model)
+    :param mode_kwargs: dict of extra arguments for the chosen inference mode
+        (e.g. its own pre-merge score_threshold)
+    :return: list of per-tile prediction dicts (see collect_preds_geo)
     """
+    mode_kwargs = mode_kwargs or {}
     pred_model.to(device)
     pred_model.eval()
 
-    pbar = tqdm(pred_loader, desc="Predicting")
     preds = []
-    with torch.no_grad():
-        for batch in pbar:
-            # get the predictions
-            images, metadata = batch
-            images = [image.to(device) for image in images]
-            outputs = pred_model(images)
-            # collect all predictions
-            collected_preds = collect_preds_geo(outputs, metadata, score_threshold, mask_threshold, filter_tree_groups)
-            preds.extend(collected_preds)
+    for images, metadata in tqdm(pred_loader, desc=f"Predicting ({mode})"):
+        outputs = []
+        for image in images:
+            output = run_model(pred_model, image.to(device), mode=mode, **mode_kwargs)
+            outputs.append({k: v.cpu() for k, v in output.items()})
+        preds.extend(collect_preds_geo(outputs, metadata, score_threshold, mask_threshold, filter_tree_groups))
+        if device.startswith("cuda"):
+            torch.cuda.empty_cache()
     return preds

@@ -1,3 +1,7 @@
+import os
+import sys
+
+import yaml
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,8 +11,8 @@ from torchvision.models.feature_extraction import create_feature_extractor
 from torchvision.ops.feature_pyramid_network import FeaturePyramidNetwork, LastLevelMaxPool
 from torchvision.models import swin_v2_b
 from torchvision.models import resnet50
-from utils import model_replace_prefix, count_params
-from dinov3_convnext import ConvNeXt
+from LQApy.utils import DotDict, model_replace_prefix
+from LQApy.dinov3_convnext import ConvNeXt
 from peft import LoraConfig, get_peft_model
 from torchvision.models.detection import MaskRCNN
 from torchvision.models.detection.rpn import AnchorGenerator

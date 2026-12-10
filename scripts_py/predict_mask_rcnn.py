@@ -13,7 +13,7 @@ def get_pred_args():
     parser.add_argument("--batch_size", type=int, default=2)
     parser.add_argument("--num_workers", type=int, default=8)
     parser.add_argument("--score_threshold", type=float, default=0.5)
-    parser.add_argument("oam_normalization", action='store_true')
+    parser.add_argument("--oam_normalization", action="store_true")
     return parser.parse_args()
 
 
