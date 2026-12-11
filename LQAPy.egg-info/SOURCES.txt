@@ -1,0 +1,7 @@
+README.md
+pyproject.toml
+LQAPy.egg-info/PKG-INFO
+LQAPy.egg-info/SOURCES.txt
+LQAPy.egg-info/dependency_links.txt
+LQAPy.egg-info/requires.txt
+LQAPy.egg-info/top_level.txt
